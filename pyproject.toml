@@ -12,7 +12,7 @@ dynamic = ["version"]
 dependencies = [
     "fastplotlib",
     "numpy>=2.4.2",
-    "pyside6>=6.10.2",
+    "pyside6-essentials>=6.10.2",
 ]
 
 [dependency-groups]
