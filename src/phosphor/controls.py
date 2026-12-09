@@ -99,12 +99,18 @@ class ChannelPlotControlsWidget(QtWidgets.QWidget):
         amp_label = self._make_label("Amplitude")
         amp_label.setToolTip(keys)
         layout.addWidget(amp_label)
-        layout.addWidget(
-            self._make_button("\u2212", f"Shrink amplitude\n{keys}", lambda: self._plot._zoom_amplitude(0.8))
-        )
+        if not has_range:
+            # No range to show, so the buttons size the waveform directly.
+            layout.addWidget(
+                self._make_button("\u2212", f"Shrink amplitude\n{keys}", lambda: self._plot._zoom_amplitude(0.8))
+            )
+            layout.addWidget(
+                self._make_button("+", f"Grow amplitude\n{keys}", lambda: self._plot._zoom_amplitude(1.25))
+            )
         self._edit_range: QtWidgets.QLineEdit | None = None
         self._unit_label: QtWidgets.QLabel | None = None
         self._btn_auto: QtWidgets.QToolButton | None = None
+        self._btn_center: QtWidgets.QToolButton | None = None
         if has_range:
             layout.addWidget(self._make_label("\u00b1"))
             self._edit_range = QtWidgets.QLineEdit()
@@ -121,15 +127,33 @@ class ChannelPlotControlsWidget(QtWidgets.QWidget):
             self._unit_label = self._make_label("")
             self._unit_label.hide()
             layout.addWidget(self._unit_label)
-        layout.addWidget(self._make_button("+", f"Grow amplitude\n{keys}", lambda: self._plot._zoom_amplitude(1.25)))
-        if has_range:
+            # The buttons act on the number shown, as Visible's /2 and x2 do.
+            layout.addWidget(
+                self._make_button("/2", f"Halve the range (taller traces)\n{keys}", lambda: self._scale_range(0.5))
+            )
+            layout.addWidget(
+                self._make_button("x2", f"Double the range (shorter traces)\n{keys}", lambda: self._scale_range(2.0))
+            )
             self._btn_auto = QtWidgets.QToolButton()
             self._btn_auto.setText("Auto")
             self._btn_auto.setCheckable(True)
             self._btn_auto.setChecked(buf.autoscale)
-            self._btn_auto.setToolTip(f"Refit the amplitude range to the visible data\n{keys}")
+            self._btn_auto.setToolTip(
+                "Fit the range to the largest swing of any visible channel around its own centre,"
+                f" refitted each sweep. /2, x2 or a typed range fix it instead.\n{keys}"
+            )
             self._btn_auto.toggled.connect(buf.set_autoscale)
             layout.addWidget(self._btn_auto)
+        if hasattr(buf, "set_center_rows"):
+            self._btn_center = QtWidgets.QToolButton()
+            self._btn_center.setText("Center")
+            self._btn_center.setCheckable(True)
+            self._btn_center.setChecked(buf.center_rows)
+            self._btn_center.setToolTip(
+                "Center each row on its own signal.\nOff: draw from the row's baseline, so a real DC offset shows."
+            )
+            self._btn_center.toggled.connect(buf.set_center_rows)
+            layout.addWidget(self._btn_center)
         self._mark_slot("amplitude", layout)
 
         # Time zoom — only present if the plot supports it (sweep / spectrum).
@@ -281,6 +305,12 @@ class ChannelPlotControlsWidget(QtWidgets.QWidget):
         self._edit_range.clearFocus()  # hand the keys back to the plot
         self._sync_from_buffer()
 
+    def _scale_range(self, factor: float) -> None:
+        """Fix the range at *factor* times the one shown (turns autoscale off)."""
+        buf = self._plot._buffer
+        buf.set_y_range(buf.y_range * factor)
+        self._sync_from_buffer()
+
     # ---- periodic resync ---------------------------------------------
 
     def _sync_from_buffer(self) -> None:
@@ -300,6 +330,10 @@ class ChannelPlotControlsWidget(QtWidgets.QWidget):
             self._btn_auto.blockSignals(True)
             self._btn_auto.setChecked(buf.autoscale)
             self._btn_auto.blockSignals(False)
+        if self._btn_center is not None and self._btn_center.isChecked() != buf.center_rows:
+            self._btn_center.blockSignals(True)
+            self._btn_center.setChecked(buf.center_rows)
+            self._btn_center.blockSignals(False)
         if self._btn_labels.isChecked() != self._plot.channel_labels_visible:
             self._btn_labels.blockSignals(True)
             self._btn_labels.setChecked(self._plot.channel_labels_visible)

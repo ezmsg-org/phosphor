@@ -32,6 +32,7 @@ class SweepBuffer:
         envelope: bool = False,
         autoscale: bool = True,
         y_range: float | None = None,
+        center_rows: bool = False,
     ):
         # When True, pushed data is ``(n_samples, n_channels, 2)`` -- a
         # already-reduced (min, max) pair per sample rather than a raw value.
@@ -55,6 +56,9 @@ class SweepBuffer:
         # while True; when False it is frozen, so only the user moves the scale.
         self._autoscale = True
         self._y_scale = 1.0
+        # False draws each trace from its row's baseline, so a real DC offset
+        # shows at its true size; True centres each row on its own signal.
+        self._center_rows = bool(center_rows)
 
         self._lock = threading.Lock()
         self._version = 0
@@ -75,6 +79,9 @@ class SweepBuffer:
         # Initial fixed range (validated even when autoscale will refit it).
         if y_range is not None:
             self.set_y_range(y_range)
+            # A restored view keeps its zoom; only a range the user types resets it.
+            self._amplitude_scale = float(amplitude_scale)
+            self._y_scale /= self._amplitude_scale
         self._autoscale = bool(autoscale)
 
     # ------------------------------------------------------------------
@@ -113,6 +120,8 @@ class SweepBuffer:
         self._dirty_start: int | None = None
         self._dirty_end: int | None = None
         self._events_dirty = True
+        # Sweep count the autoscale last fitted at; see get_dirty_multiline_range.
+        self._fit_sweep = 0
         # Per-channel midpoint cache (refreshed on every full rebuild).
         self._ch_mid = np.zeros((self.n_visible, 1), dtype=np.float32)
 
@@ -328,29 +337,42 @@ class SweepBuffer:
     def _compute_y_scale(self) -> float:
         """Compute normalization scale from current buffer data.
 
-        Uses the max absolute value across all display columns/channels so
-        that normalized data fits within ±0.5, matching MultiLine z_offset_scale separation.
+        Fits the largest swing of any visible channel around its own centre
+        to ±0.5, matching MultiLine z_offset_scale separation.
         Must be called while holding ``_lock``.
         """
         vis = self._visible()
-        max_abs = max(
-            float(np.abs(self.display_mins[:, vis]).max()),
-            float(np.abs(self.display_maxs[:, vis]).max()),
-        )
-        return 0.5 / max(max_abs, 1e-12)
+        # The swing around each channel's own centre, whether or not rows are
+        # centred: autoscale fits the signal, and a DC offset stays visible as
+        # an offset instead of shrinking every trace to make room for it.
+        mid = self._median_mid()
+        mins = self.display_mins[:, vis] - mid
+        maxs = self.display_maxs[:, vis] - mid
+        max_abs = max(float(np.abs(mins).max()), float(np.abs(maxs).max()))
+        if not max_abs > 0:
+            return self._y_scale  # flat (or empty): nothing to fit, keep the scale
+        return 0.5 / max_abs
+
+    def _median_mid(self) -> np.ndarray:
+        """Per-channel centre of the visible window, in data units.
+
+        The median of the column midpoints, not the midpoint of the extremes:
+        one spike would otherwise set the centre, and as spikes enter and
+        leave the window every row would jump at each wrap.
+        Must be called while holding ``_lock``.
+        """
+        vis = self._visible()
+        return np.median((self.display_mins[:, vis] + self.display_maxs[:, vis]) / 2, axis=0)
 
     def _compute_ch_mid(self, scale: float) -> np.ndarray:
-        """Per-channel midpoint (post-scale) of the visible window's range.
+        """Per-row offset (post-scale) subtracted before amplitude scaling.
 
-        Subtracted before amplitude scaling so a channel zooms around its
-        own visual center instead of around y=0 — keeps DC bias from
-        translating channels as the user changes ``amplitude_scale``.
-        Must be called while holding ``_lock``.
+        The row's centre when ``center_rows`` is on, else zero so a real DC
+        offset is drawn where it is. Must be called while holding ``_lock``.
         """
-        vis = self._visible()
-        ch_min = self.display_mins[:, vis].min(axis=0)
-        ch_max = self.display_maxs[:, vis].max(axis=0)
-        return (((ch_min + ch_max) / 2) * scale).astype(np.float32).reshape(-1, 1)
+        if not self._center_rows:
+            return np.zeros((self.n_visible, 1), dtype=np.float32)
+        return (self._median_mid() * scale).astype(np.float32).reshape(-1, 1)
 
     def _build_multiline_array(self, mins, maxs, col_indices, scale) -> np.ndarray:
         """Build a ``[n_visible, 2*n_cols, 3]`` array from min/max slices.
@@ -368,12 +390,15 @@ class SweepBuffer:
         # ``amplitude_scale`` lets the user scale the waveform alone — the
         # channel row positions (Z below) are unaffected, so big-amplitude
         # signals just clip into adjacent rows rather than rescaling the
-        # whole canvas. We zoom around each channel's own midpoint so that
-        # DC bias does not translate the line down/up as ``amp`` grows.
+        # whole canvas. ``ch_mid`` is zero unless ``center_rows`` is on, so a
+        # DC offset is either drawn at its true size or centred out -- never
+        # added back after the zoom: that left mid * (1 - amp) in pre-zoom
+        # units, many rows under a fixed range with a small ``amp``, and it
+        # jumped at every wrap.
         amp = self._amplitude_scale
         ch_mid = self._ch_mid  # (n_visible, 1), already in post-_y_scale units
-        out[:, 0::2, 1] = (mins.T * scale - ch_mid) * amp + ch_mid
-        out[:, 1::2, 1] = (maxs.T * scale - ch_mid) * amp + ch_mid
+        out[:, 0::2, 1] = (mins.T * scale - ch_mid) * amp
+        out[:, 1::2, 1] = (maxs.T * scale - ch_mid) * amp
         if self.channel_order == "top_down":
             # Channel 0 at the highest Z (drawn at the top of the canvas);
             # subsequent channels grow downward.
@@ -406,11 +431,13 @@ class SweepBuffer:
     def set_autoscale(self, enabled: bool) -> None:
         """Refit the scale to the data (True) or hold it where it is (False).
 
-        Re-enabling refits immediately rather than waiting for the next sweep.
+        Re-enabling refits immediately rather than waiting for the next sweep,
+        and resets ``amplitude_scale`` to 1 so the range shown is the fit.
         """
         with self._lock:
             self._autoscale = bool(enabled)
             if self._autoscale:
+                self._amplitude_scale = 1.0
                 self._y_scale = self._compute_y_scale()
                 self._ch_mid = self._compute_ch_mid(self._y_scale)
                 self._mark_all_dirty()
@@ -421,13 +448,32 @@ class SweepBuffer:
         return 0.5 / (self._y_scale * self._amplitude_scale)
 
     def set_y_range(self, half_range: float) -> None:
-        """Fix each row to ``±half_range`` data units. Turns autoscale off."""
+        """Fix each row to ``±half_range`` data units. Turns autoscale off.
+
+        Resets ``amplitude_scale`` to 1: the range shown is the product of the
+        two, so after the user types one it alone should define the scale --
+        a leftover factor would resurface as flat traces under autoscale.
+        """
         half_range = float(half_range)
         if not np.isfinite(half_range) or half_range <= 0:
             raise ValueError(f"y range must be a positive number, got {half_range!r}")
         with self._lock:
             self._autoscale = False
-            self._y_scale = 0.5 / (half_range * self._amplitude_scale)
+            self._amplitude_scale = 1.0
+            self._y_scale = 0.5 / half_range
+            self._ch_mid = self._compute_ch_mid(self._y_scale)
+            self._mark_all_dirty()
+
+    @property
+    def center_rows(self) -> bool:
+        return self._center_rows
+
+    def set_center_rows(self, enabled: bool) -> None:
+        """Centre each row on its own signal (True) or show real DC offsets (False)."""
+        with self._lock:
+            if bool(enabled) == self._center_rows:
+                return
+            self._center_rows = bool(enabled)
             self._ch_mid = self._compute_ch_mid(self._y_scale)
             self._mark_all_dirty()
 
@@ -470,11 +516,20 @@ class SweepBuffer:
             if self._dirty_start is None:
                 return None
 
-            # Check if scale drifted significantly. A fixed scale never moves.
+            # Autoscale refits once per sweep, at the wrap, so a sweep is drawn
+            # at one scale. Only the first sweep, still filling from nothing,
+            # also refits as it goes once the scale has drifted far. Counted
+            # in samples rather than read off the dirty range, which cannot
+            # tell a wrap from a push that happens to fill the whole ring.
             old_scale = self._y_scale
-            new_scale = self._compute_y_scale() if self._autoscale else old_scale
-            if old_scale > 0 and abs(new_scale - old_scale) / old_scale > 0.2:
-                # Full update with new scale
+            sweep = self._samples_since_alloc // self.total_raw_samples
+            refit = False
+            if self._autoscale:
+                new_scale = self._compute_y_scale()
+                drifted = old_scale > 0 and abs(new_scale - old_scale) / old_scale > 0.2
+                refit = sweep != self._fit_sweep or (sweep == 0 and drifted)
+            if refit:
+                self._fit_sweep = sweep
                 self._y_scale = new_scale
                 self._ch_mid = self._compute_ch_mid(self._y_scale)
                 out = self._build_multiline_array(
@@ -503,7 +558,6 @@ class SweepBuffer:
                 return out, start, n_cols
             else:
                 # Wrapped — full update
-                self._y_scale = new_scale
                 self._ch_mid = self._compute_ch_mid(self._y_scale)
                 out = self._build_multiline_array(
                     self.display_mins,

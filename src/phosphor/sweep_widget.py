@@ -52,6 +52,9 @@ class SweepConfig:
     # ``±y_range`` (signal units, half a row); ``None`` keeps the buffer's own.
     autoscale: bool = True
     y_range: float | None = None
+    # False draws each trace from its row's baseline, so a real DC offset
+    # shows at its true size; True centres each row on its own signal.
+    center_rows: bool = False
     # Pushed data is ``(n_samples, n_channels, 2)`` holding an already-reduced
     # (min, max) pair per sample, rather than raw values. Lets a producer
     # decimate near the source -- see ``SweepBuffer.push_data``.
@@ -105,6 +108,7 @@ class SweepWidget(ChannelPlotWidget):
             envelope=config.envelope,
             autoscale=config.autoscale,
             y_range=config.y_range,
+            center_rows=config.center_rows,
         )
         self._buffer = self.sweep_buffer
         self._palette = list(config.colors) if config.colors is not None else list(SOFT_CHANNEL_COLORS)

@@ -346,8 +346,10 @@ class ChannelPlotWidget(QWidget):
             # Ctrl+scroll → time/freq zoom (subclass hook)
             self._on_ctrl_scroll(delta)
         elif "Shift" in getattr(event, "modifiers", ()):
-            # Shift+scroll → amplitude zoom
-            self._zoom_amplitude(1.1 if self._shift_wheel_delta(event) > 0 else 0.9)
+            # Shift+scroll → amplitude zoom. rendercanvas reports scrolling
+            # down (toward the user) as positive, so up zooms in, as in maps
+            # and browsers.
+            self._zoom_amplitude(0.9 if self._shift_wheel_delta(event) > 0 else 1.1)
         else:
             # Unmodified scroll → channel scroll
             step = self._channel_scroll_step(delta)
@@ -492,6 +494,11 @@ class ChannelPlotWidget(QWidget):
         rescales row offsets, an undesirable side effect).
         """
         buf = self._buffer
+        if hasattr(buf, "set_y_range") and hasattr(buf, "set_amplitude_scale"):
+            # A buffer with a range readout: zoom fixes the range shown, as the
+            # controls' /2 and x2 do, so no factor hides behind the readout.
+            buf.set_y_range(buf.y_range / factor)
+            return
         if hasattr(buf, "set_amplitude_scale"):
             buf.set_amplitude_scale(buf.amplitude_scale * factor)
             return
