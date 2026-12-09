@@ -15,6 +15,13 @@ import pytest
 from phosphor.sweep_buffer import SweepBuffer
 
 
+def swing(n_samples: int, n_channels: int, amplitude: float = 1.0, dc: float = 0.0) -> np.ndarray:
+    """Alternating ±amplitude about *dc*: autoscale fits the swing, not the offset."""
+    x = np.full((n_samples, n_channels), amplitude, dtype=np.float32)
+    x[::2] *= -1
+    return x + np.float32(dc)
+
+
 def make_buffer(**kwargs) -> SweepBuffer:
     defaults = dict(n_channels=4, srate=1000.0, display_dur=1.0, n_columns=10, n_visible=4)
     defaults.update(kwargs)
@@ -192,15 +199,37 @@ def test_row_offset_depends_only_on_the_range_shown(center_rows, expected):
         assert np.median(rows, axis=1) == pytest.approx([expected] * 4, abs=0.01)
 
 
-def test_centring_fits_autoscale_to_the_signal_not_its_offset():
+def test_autoscale_fits_the_swing_not_the_offset_in_either_mode():
+    """Center decides where a trace sits, never the range."""
     buf = make_buffer(n_channels=1, n_visible=1)
-    x = np.tile(np.array([[1000.0 - 4.0], [1000.0 + 4.0]], dtype=np.float32), (500, 1))
-    buf.push_data(x)
+    buf.push_data(swing(1000, 1, amplitude=4.0, dc=1000.0))
     buf.get_multiline_data()
-    assert buf.y_range == pytest.approx(1004.0)  # real DC: the row must reach the offset
+    assert buf.y_range == pytest.approx(4.0)
     buf.set_center_rows(True)
     assert buf.center_rows
     assert buf.y_range == pytest.approx(4.0)
+
+
+def test_autoscale_refits_at_the_wrap_not_mid_sweep():
+    buf = make_buffer(n_channels=1, n_visible=1)  # 1000-sample sweep
+    buf.push_data(swing(1000, 1, amplitude=1.0))
+    buf.get_dirty_multiline_range()
+    assert buf.y_range == pytest.approx(1.0)
+    buf.push_data(swing(300, 1, amplitude=10.0))  # mid-sweep: scale holds
+    buf.get_dirty_multiline_range()
+    assert buf.y_range == pytest.approx(1.0)
+    buf.push_data(swing(800, 1, amplitude=10.0))  # crosses the wrap: refit
+    buf.get_dirty_multiline_range()
+    assert buf.y_range == pytest.approx(10.0)
+
+
+def test_a_flat_signal_keeps_the_scale():
+    buf = make_buffer(n_channels=1, n_visible=1)
+    buf.push_data(swing(1000, 1, amplitude=2.0))
+    buf.get_multiline_data()
+    buf.push_data(np.full((1000, 1), 5.0, dtype=np.float32))
+    buf.get_multiline_data()
+    assert buf.y_range == pytest.approx(2.0)
 
 
 def test_typing_a_range_resets_the_amplitude_factor():
@@ -297,9 +326,9 @@ def test_normalization_follows_the_visible_window():
     """Amplitude scale must track what is on screen -- an off-screen channel
     ten times larger should not flatten everything the user is looking at."""
     buf = make_buffer(n_channels=8, n_visible=2)
-    data = np.zeros((1000, 8), dtype=np.float32)
-    data[:, 0:2] = 1.0
-    data[:, 7] = 100.0  # far off screen
+    data = swing(1000, 8, amplitude=0.0)
+    data[:, 0:2] = swing(1000, 2, amplitude=1.0)
+    data[:, 7] = swing(1000, 1, amplitude=100.0)[:, 0]  # far off screen
     buf.push_data(data)
 
     buf.get_multiline_data()
@@ -344,7 +373,7 @@ def test_a_fixed_scale_does_not_refit_when_the_signal_grows():
 
 def test_autoscale_refits_and_y_range_includes_the_amplitude_zoom():
     buf = make_buffer()
-    buf.push_data(np.full((500, 4), 1.0, dtype=np.float32))
+    buf.push_data(swing(500, 4))
     buf.get_multiline_data()
     assert buf.y_range == pytest.approx(1.0)
 
@@ -377,7 +406,7 @@ def test_initial_fixed_range_is_held_from_the_first_sweep():
 def test_initial_y_range_is_only_a_start_when_autoscaling():
     buf = make_buffer(y_range=3.0)
     assert buf.autoscale
-    buf.push_data(np.full((500, 4), 1.0, dtype=np.float32))
+    buf.push_data(swing(500, 4))
     buf.get_multiline_data()
     assert buf.y_range == pytest.approx(1.0)
 

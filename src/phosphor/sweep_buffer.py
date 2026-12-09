@@ -120,6 +120,8 @@ class SweepBuffer:
         self._dirty_start: int | None = None
         self._dirty_end: int | None = None
         self._events_dirty = True
+        # Sweep count the autoscale last fitted at; see get_dirty_multiline_range.
+        self._fit_sweep = 0
         # Per-channel midpoint cache (refreshed on every full rebuild).
         self._ch_mid = np.zeros((self.n_visible, 1), dtype=np.float32)
 
@@ -335,19 +337,21 @@ class SweepBuffer:
     def _compute_y_scale(self) -> float:
         """Compute normalization scale from current buffer data.
 
-        Uses the max absolute value across all display columns/channels so
-        that normalized data fits within ±0.5, matching MultiLine z_offset_scale separation.
+        Fits the largest swing of any visible channel around its own centre
+        to ±0.5, matching MultiLine z_offset_scale separation.
         Must be called while holding ``_lock``.
         """
         vis = self._visible()
-        mins = self.display_mins[:, vis]
-        maxs = self.display_maxs[:, vis]
-        if self._center_rows:
-            # Fit what is drawn: the deviation from each row's centre.
-            mid = self._median_mid()
-            mins, maxs = mins - mid, maxs - mid
+        # The swing around each channel's own centre, whether or not rows are
+        # centred: autoscale fits the signal, and a DC offset stays visible as
+        # an offset instead of shrinking every trace to make room for it.
+        mid = self._median_mid()
+        mins = self.display_mins[:, vis] - mid
+        maxs = self.display_maxs[:, vis] - mid
         max_abs = max(float(np.abs(mins).max()), float(np.abs(maxs).max()))
-        return 0.5 / max(max_abs, 1e-12)
+        if not max_abs > 0:
+            return self._y_scale  # flat (or empty): nothing to fit, keep the scale
+        return 0.5 / max_abs
 
     def _median_mid(self) -> np.ndarray:
         """Per-channel centre of the visible window, in data units.
@@ -427,11 +431,13 @@ class SweepBuffer:
     def set_autoscale(self, enabled: bool) -> None:
         """Refit the scale to the data (True) or hold it where it is (False).
 
-        Re-enabling refits immediately rather than waiting for the next sweep.
+        Re-enabling refits immediately rather than waiting for the next sweep,
+        and resets ``amplitude_scale`` to 1 so the range shown is the fit.
         """
         with self._lock:
             self._autoscale = bool(enabled)
             if self._autoscale:
+                self._amplitude_scale = 1.0
                 self._y_scale = self._compute_y_scale()
                 self._ch_mid = self._compute_ch_mid(self._y_scale)
                 self._mark_all_dirty()
@@ -468,8 +474,6 @@ class SweepBuffer:
             if bool(enabled) == self._center_rows:
                 return
             self._center_rows = bool(enabled)
-            if self._autoscale:
-                self._y_scale = self._compute_y_scale()
             self._ch_mid = self._compute_ch_mid(self._y_scale)
             self._mark_all_dirty()
 
@@ -512,11 +516,20 @@ class SweepBuffer:
             if self._dirty_start is None:
                 return None
 
-            # Check if scale drifted significantly. A fixed scale never moves.
+            # Autoscale refits once per sweep, at the wrap, so a sweep is drawn
+            # at one scale. Only the first sweep, still filling from nothing,
+            # also refits as it goes once the scale has drifted far. Counted
+            # in samples rather than read off the dirty range, which cannot
+            # tell a wrap from a push that happens to fill the whole ring.
             old_scale = self._y_scale
-            new_scale = self._compute_y_scale() if self._autoscale else old_scale
-            if old_scale > 0 and abs(new_scale - old_scale) / old_scale > 0.2:
-                # Full update with new scale
+            sweep = self._samples_since_alloc // self.total_raw_samples
+            refit = False
+            if self._autoscale:
+                new_scale = self._compute_y_scale()
+                drifted = old_scale > 0 and abs(new_scale - old_scale) / old_scale > 0.2
+                refit = sweep != self._fit_sweep or (sweep == 0 and drifted)
+            if refit:
+                self._fit_sweep = sweep
                 self._y_scale = new_scale
                 self._ch_mid = self._compute_ch_mid(self._y_scale)
                 out = self._build_multiline_array(
@@ -545,7 +558,6 @@ class SweepBuffer:
                 return out, start, n_cols
             else:
                 # Wrapped — full update
-                self._y_scale = new_scale
                 self._ch_mid = self._compute_ch_mid(self._y_scale)
                 out = self._build_multiline_array(
                     self.display_mins,
