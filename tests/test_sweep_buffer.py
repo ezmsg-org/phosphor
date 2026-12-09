@@ -162,6 +162,42 @@ def test_envelope_scale_and_midpoint_use_both_bounds():
     assert buf._compute_y_scale() == pytest.approx(0.125)
 
 
+def test_row_centre_ignores_sparse_spikes():
+    """A spike must not set the row centre: when it did, zoomed rows jumped at
+    every wrap as spikes entered and left the window."""
+    buf = make_buffer(n_channels=2, n_visible=2, n_columns=100, srate=1000.0)
+    x = np.tile(np.array([[-1.0, 1.0]], dtype=np.float32), (1000, 1))  # fills the window
+    x[::2] *= -1
+    x[:, 1] += 3.0  # DC bias is still centred out
+    x[100, :] -= 50.0  # one spike per channel
+    buf.push_data(x)
+    with buf._lock:
+        mid = buf._compute_ch_mid(1.0).ravel()
+    assert mid == pytest.approx([0.0, 3.0], abs=1e-6)
+
+
+def test_fixed_range_rows_stay_centred_whatever_the_amplitude_factor():
+    """The range readout is y_scale * amp combined, so a small amp under a
+    fixed range looks identical to amp=1 -- and used to offset every row by
+    mid * (1 - amp) in pre-zoom units, which jumped at each wrap."""
+    rng = np.random.default_rng(0)
+    x = rng.normal(0, 20, (1000, 4)).astype(np.float32) + np.float32(7.0)
+    for amp in (1.0, 0.01):
+        buf = make_buffer(n_columns=100, amplitude_scale=amp, autoscale=False, y_range=500.0)
+        buf.push_data(x)
+        rows = buf.get_multiline_data()[:, :, 1]
+        assert np.abs(np.median(rows, axis=1)).max() < 0.01
+
+
+def test_typing_a_range_resets_the_amplitude_factor():
+    buf = make_buffer(amplitude_scale=0.01)
+    buf.set_y_range(500.0)
+    assert buf.amplitude_scale == 1.0
+    assert buf.y_range == pytest.approx(500.0)
+    buf.set_amplitude_scale(2.0)  # zoom still works relative to the typed range
+    assert buf.y_range == pytest.approx(250.0)
+
+
 # ---- scrolling keeps what it already drew ----------------------------------
 #
 # Scrolling by one channel used to reallocate every buffer, so 31 of 32 rows
@@ -301,9 +337,9 @@ def test_autoscale_refits_and_y_range_includes_the_amplitude_zoom():
     buf.set_amplitude_scale(2.0)
     assert buf.y_range == pytest.approx(0.5), "zooming in shows half the range per row"
 
-    buf.set_y_range(10.0)
+    buf.set_y_range(10.0)  # a typed range replaces the zoom
     buf.set_autoscale(True)  # re-enabling refits immediately
-    assert buf.y_range == pytest.approx(0.5)
+    assert buf.y_range == pytest.approx(1.0)
 
 
 @pytest.mark.parametrize("bad", [0.0, -1.0, float("nan"), float("inf")])

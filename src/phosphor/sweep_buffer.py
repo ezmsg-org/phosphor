@@ -75,6 +75,9 @@ class SweepBuffer:
         # Initial fixed range (validated even when autoscale will refit it).
         if y_range is not None:
             self.set_y_range(y_range)
+            # A restored view keeps its zoom; only a range the user types resets it.
+            self._amplitude_scale = float(amplitude_scale)
+            self._y_scale /= self._amplitude_scale
         self._autoscale = bool(autoscale)
 
     # ------------------------------------------------------------------
@@ -342,15 +345,17 @@ class SweepBuffer:
     def _compute_ch_mid(self, scale: float) -> np.ndarray:
         """Per-channel midpoint (post-scale) of the visible window's range.
 
-        Subtracted before amplitude scaling so a channel zooms around its
-        own visual center instead of around y=0 — keeps DC bias from
-        translating channels as the user changes ``amplitude_scale``.
+        Subtracted before amplitude scaling so each row is drawn centred on
+        its own signal — keeps DC bias from translating channels, whatever
+        ``amplitude_scale`` is.
+        The median of the column midpoints, not the midpoint of the extremes:
+        one spike would otherwise set the centre, and as spikes enter and
+        leave the window every row jumps at each wrap.
         Must be called while holding ``_lock``.
         """
         vis = self._visible()
-        ch_min = self.display_mins[:, vis].min(axis=0)
-        ch_max = self.display_maxs[:, vis].max(axis=0)
-        return (((ch_min + ch_max) / 2) * scale).astype(np.float32).reshape(-1, 1)
+        col_mid = (self.display_mins[:, vis] + self.display_maxs[:, vis]) / 2
+        return (np.median(col_mid, axis=0) * scale).astype(np.float32).reshape(-1, 1)
 
     def _build_multiline_array(self, mins, maxs, col_indices, scale) -> np.ndarray:
         """Build a ``[n_visible, 2*n_cols, 3]`` array from min/max slices.
@@ -368,12 +373,15 @@ class SweepBuffer:
         # ``amplitude_scale`` lets the user scale the waveform alone — the
         # channel row positions (Z below) are unaffected, so big-amplitude
         # signals just clip into adjacent rows rather than rescaling the
-        # whole canvas. We zoom around each channel's own midpoint so that
-        # DC bias does not translate the line down/up as ``amp`` grows.
+        # whole canvas. Each row is centred on its own midpoint, so DC bias
+        # neither pushes a trace out of its row nor moves it as ``amp`` changes.
+        # Adding the midpoint back (zooming about it in place) left an offset
+        # of mid * (1 - amp) in pre-zoom units: under a fixed range with a
+        # small ``amp`` that is many rows, and it jumped at every wrap.
         amp = self._amplitude_scale
         ch_mid = self._ch_mid  # (n_visible, 1), already in post-_y_scale units
-        out[:, 0::2, 1] = (mins.T * scale - ch_mid) * amp + ch_mid
-        out[:, 1::2, 1] = (maxs.T * scale - ch_mid) * amp + ch_mid
+        out[:, 0::2, 1] = (mins.T * scale - ch_mid) * amp
+        out[:, 1::2, 1] = (maxs.T * scale - ch_mid) * amp
         if self.channel_order == "top_down":
             # Channel 0 at the highest Z (drawn at the top of the canvas);
             # subsequent channels grow downward.
@@ -421,13 +429,19 @@ class SweepBuffer:
         return 0.5 / (self._y_scale * self._amplitude_scale)
 
     def set_y_range(self, half_range: float) -> None:
-        """Fix each row to ``±half_range`` data units. Turns autoscale off."""
+        """Fix each row to ``±half_range`` data units. Turns autoscale off.
+
+        Resets ``amplitude_scale`` to 1: the range shown is the product of the
+        two, so after the user types one it alone should define the scale --
+        a leftover factor would resurface as flat traces under autoscale.
+        """
         half_range = float(half_range)
         if not np.isfinite(half_range) or half_range <= 0:
             raise ValueError(f"y range must be a positive number, got {half_range!r}")
         with self._lock:
             self._autoscale = False
-            self._y_scale = 0.5 / (half_range * self._amplitude_scale)
+            self._amplitude_scale = 1.0
+            self._y_scale = 0.5 / half_range
             self._ch_mid = self._compute_ch_mid(self._y_scale)
             self._mark_all_dirty()
 
