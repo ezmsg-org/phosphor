@@ -165,7 +165,7 @@ def test_envelope_scale_and_midpoint_use_both_bounds():
 def test_row_centre_ignores_sparse_spikes():
     """A spike must not set the row centre: when it did, zoomed rows jumped at
     every wrap as spikes entered and left the window."""
-    buf = make_buffer(n_channels=2, n_visible=2, n_columns=100, srate=1000.0)
+    buf = make_buffer(n_channels=2, n_visible=2, n_columns=100, srate=1000.0, center_rows=True)
     x = np.tile(np.array([[-1.0, 1.0]], dtype=np.float32), (1000, 1))  # fills the window
     x[::2] *= -1
     x[:, 1] += 3.0  # DC bias is still centred out
@@ -176,17 +176,31 @@ def test_row_centre_ignores_sparse_spikes():
     assert mid == pytest.approx([0.0, 3.0], abs=1e-6)
 
 
-def test_fixed_range_rows_stay_centred_whatever_the_amplitude_factor():
+@pytest.mark.parametrize("center_rows, expected", [(False, 0.2), (True, 0.0)])
+def test_row_offset_depends_only_on_the_range_shown(center_rows, expected):
     """The range readout is y_scale * amp combined, so a small amp under a
     fixed range looks identical to amp=1 -- and used to offset every row by
-    mid * (1 - amp) in pre-zoom units, which jumped at each wrap."""
+    mid * (1 - amp) in pre-zoom units, which jumped at each wrap. Now a DC
+    offset is drawn at its true size against the range, or centred out."""
     rng = np.random.default_rng(0)
-    x = rng.normal(0, 20, (1000, 4)).astype(np.float32) + np.float32(7.0)
+    x = rng.normal(0, 20, (1000, 4)).astype(np.float32) + np.float32(200.0)
     for amp in (1.0, 0.01):
-        buf = make_buffer(n_columns=100, amplitude_scale=amp, autoscale=False, y_range=500.0)
+        buf = make_buffer(n_columns=100, amplitude_scale=amp, autoscale=False, y_range=500.0, center_rows=center_rows)
         buf.push_data(x)
         rows = buf.get_multiline_data()[:, :, 1]
-        assert np.abs(np.median(rows, axis=1)).max() < 0.01
+        # 200 of a ±500 range is 0.2 of a row (a row spans ±0.5).
+        assert np.median(rows, axis=1) == pytest.approx([expected] * 4, abs=0.01)
+
+
+def test_centring_fits_autoscale_to_the_signal_not_its_offset():
+    buf = make_buffer(n_channels=1, n_visible=1)
+    x = np.tile(np.array([[1000.0 - 4.0], [1000.0 + 4.0]], dtype=np.float32), (500, 1))
+    buf.push_data(x)
+    buf.get_multiline_data()
+    assert buf.y_range == pytest.approx(1004.0)  # real DC: the row must reach the offset
+    buf.set_center_rows(True)
+    assert buf.center_rows
+    assert buf.y_range == pytest.approx(4.0)
 
 
 def test_typing_a_range_resets_the_amplitude_factor():

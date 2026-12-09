@@ -105,6 +105,7 @@ class ChannelPlotControlsWidget(QtWidgets.QWidget):
         self._edit_range: QtWidgets.QLineEdit | None = None
         self._unit_label: QtWidgets.QLabel | None = None
         self._btn_auto: QtWidgets.QToolButton | None = None
+        self._btn_center: QtWidgets.QToolButton | None = None
         if has_range:
             layout.addWidget(self._make_label("\u00b1"))
             self._edit_range = QtWidgets.QLineEdit()
@@ -130,6 +131,16 @@ class ChannelPlotControlsWidget(QtWidgets.QWidget):
             self._btn_auto.setToolTip(f"Refit the amplitude range to the visible data\n{keys}")
             self._btn_auto.toggled.connect(buf.set_autoscale)
             layout.addWidget(self._btn_auto)
+        if hasattr(buf, "set_center_rows"):
+            self._btn_center = QtWidgets.QToolButton()
+            self._btn_center.setText("Center")
+            self._btn_center.setCheckable(True)
+            self._btn_center.setChecked(buf.center_rows)
+            self._btn_center.setToolTip(
+                "Center each row on its own signal.\nOff: draw from the row's baseline, so a real DC offset shows."
+            )
+            self._btn_center.toggled.connect(buf.set_center_rows)
+            layout.addWidget(self._btn_center)
         self._mark_slot("amplitude", layout)
 
         # Time zoom — only present if the plot supports it (sweep / spectrum).
@@ -300,6 +311,10 @@ class ChannelPlotControlsWidget(QtWidgets.QWidget):
             self._btn_auto.blockSignals(True)
             self._btn_auto.setChecked(buf.autoscale)
             self._btn_auto.blockSignals(False)
+        if self._btn_center is not None and self._btn_center.isChecked() != buf.center_rows:
+            self._btn_center.blockSignals(True)
+            self._btn_center.setChecked(buf.center_rows)
+            self._btn_center.blockSignals(False)
         if self._btn_labels.isChecked() != self._plot.channel_labels_visible:
             self._btn_labels.blockSignals(True)
             self._btn_labels.setChecked(self._plot.channel_labels_visible)

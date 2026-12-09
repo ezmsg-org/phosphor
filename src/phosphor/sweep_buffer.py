@@ -32,6 +32,7 @@ class SweepBuffer:
         envelope: bool = False,
         autoscale: bool = True,
         y_range: float | None = None,
+        center_rows: bool = False,
     ):
         # When True, pushed data is ``(n_samples, n_channels, 2)`` -- a
         # already-reduced (min, max) pair per sample rather than a raw value.
@@ -55,6 +56,9 @@ class SweepBuffer:
         # while True; when False it is frozen, so only the user moves the scale.
         self._autoscale = True
         self._y_scale = 1.0
+        # False draws each trace from its row's baseline, so a real DC offset
+        # shows at its true size; True centres each row on its own signal.
+        self._center_rows = bool(center_rows)
 
         self._lock = threading.Lock()
         self._version = 0
@@ -336,26 +340,35 @@ class SweepBuffer:
         Must be called while holding ``_lock``.
         """
         vis = self._visible()
-        max_abs = max(
-            float(np.abs(self.display_mins[:, vis]).max()),
-            float(np.abs(self.display_maxs[:, vis]).max()),
-        )
+        mins = self.display_mins[:, vis]
+        maxs = self.display_maxs[:, vis]
+        if self._center_rows:
+            # Fit what is drawn: the deviation from each row's centre.
+            mid = self._median_mid()
+            mins, maxs = mins - mid, maxs - mid
+        max_abs = max(float(np.abs(mins).max()), float(np.abs(maxs).max()))
         return 0.5 / max(max_abs, 1e-12)
 
-    def _compute_ch_mid(self, scale: float) -> np.ndarray:
-        """Per-channel midpoint (post-scale) of the visible window's range.
+    def _median_mid(self) -> np.ndarray:
+        """Per-channel centre of the visible window, in data units.
 
-        Subtracted before amplitude scaling so each row is drawn centred on
-        its own signal — keeps DC bias from translating channels, whatever
-        ``amplitude_scale`` is.
         The median of the column midpoints, not the midpoint of the extremes:
         one spike would otherwise set the centre, and as spikes enter and
-        leave the window every row jumps at each wrap.
+        leave the window every row would jump at each wrap.
         Must be called while holding ``_lock``.
         """
         vis = self._visible()
-        col_mid = (self.display_mins[:, vis] + self.display_maxs[:, vis]) / 2
-        return (np.median(col_mid, axis=0) * scale).astype(np.float32).reshape(-1, 1)
+        return np.median((self.display_mins[:, vis] + self.display_maxs[:, vis]) / 2, axis=0)
+
+    def _compute_ch_mid(self, scale: float) -> np.ndarray:
+        """Per-row offset (post-scale) subtracted before amplitude scaling.
+
+        The row's centre when ``center_rows`` is on, else zero so a real DC
+        offset is drawn where it is. Must be called while holding ``_lock``.
+        """
+        if not self._center_rows:
+            return np.zeros((self.n_visible, 1), dtype=np.float32)
+        return (self._median_mid() * scale).astype(np.float32).reshape(-1, 1)
 
     def _build_multiline_array(self, mins, maxs, col_indices, scale) -> np.ndarray:
         """Build a ``[n_visible, 2*n_cols, 3]`` array from min/max slices.
@@ -373,11 +386,11 @@ class SweepBuffer:
         # ``amplitude_scale`` lets the user scale the waveform alone — the
         # channel row positions (Z below) are unaffected, so big-amplitude
         # signals just clip into adjacent rows rather than rescaling the
-        # whole canvas. Each row is centred on its own midpoint, so DC bias
-        # neither pushes a trace out of its row nor moves it as ``amp`` changes.
-        # Adding the midpoint back (zooming about it in place) left an offset
-        # of mid * (1 - amp) in pre-zoom units: under a fixed range with a
-        # small ``amp`` that is many rows, and it jumped at every wrap.
+        # whole canvas. ``ch_mid`` is zero unless ``center_rows`` is on, so a
+        # DC offset is either drawn at its true size or centred out -- never
+        # added back after the zoom: that left mid * (1 - amp) in pre-zoom
+        # units, many rows under a fixed range with a small ``amp``, and it
+        # jumped at every wrap.
         amp = self._amplitude_scale
         ch_mid = self._ch_mid  # (n_visible, 1), already in post-_y_scale units
         out[:, 0::2, 1] = (mins.T * scale - ch_mid) * amp
@@ -442,6 +455,21 @@ class SweepBuffer:
             self._autoscale = False
             self._amplitude_scale = 1.0
             self._y_scale = 0.5 / half_range
+            self._ch_mid = self._compute_ch_mid(self._y_scale)
+            self._mark_all_dirty()
+
+    @property
+    def center_rows(self) -> bool:
+        return self._center_rows
+
+    def set_center_rows(self, enabled: bool) -> None:
+        """Centre each row on its own signal (True) or show real DC offsets (False)."""
+        with self._lock:
+            if bool(enabled) == self._center_rows:
+                return
+            self._center_rows = bool(enabled)
+            if self._autoscale:
+                self._y_scale = self._compute_y_scale()
             self._ch_mid = self._compute_ch_mid(self._y_scale)
             self._mark_all_dirty()
 
