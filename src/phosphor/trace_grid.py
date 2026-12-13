@@ -9,8 +9,8 @@ It is deliberately app-agnostic so two viewers can share it:
 
 * **evoked potentials** — each marker-locked epoch window is one waveform per
   channel (``push_epoch``).
-* **spike waveforms** (future) — each detected spike snippet is a waveform; the
-  synchronized ``push_epoch`` model can be extended to per-channel pushes later.
+* **spike waveforms** — each detected spike snippet is a waveform on the channel
+  that fired (``push_waveforms``); every channel keeps its own last ``history``.
 
 Layout, cell geometry, and the camera-anchoring background mesh are shared with
 the channel grid via :mod:`grid_layout`.
@@ -261,6 +261,26 @@ class TraceGridWidget(QtWidgets.QWidget):
             )
             return
         self._buffer.push(arr.T)  # (n_ch, n_samples)
+        self._dirty = True
+
+    def push_waveforms(self, channels: np.ndarray, data: np.ndarray) -> None:
+        """Append waveforms to the channels they belong to, oldest first.
+
+        *channels* ``(k,)`` indexes the grid's channels; *data* is
+        ``(k, n_samples)``. A channel may repeat. Channels not named keep what
+        they had, so each channel shows its own last ``history`` waveforms.
+        """
+        arr = np.asarray(data, dtype=np.float32)
+        ch = np.asarray(channels).reshape(-1)
+        if arr.ndim != 2 or arr.shape != (ch.size, self._n_samples):
+            logger.warning(
+                "push_waveforms shape %s != (n=%d, n_samples=%d); ignoring.",
+                arr.shape,
+                ch.size,
+                self._n_samples,
+            )
+            return
+        self._buffer.push_channels(ch, arr)
         self._dirty = True
 
     def set_history(self, history: int) -> None:
@@ -526,19 +546,20 @@ class TraceGridWidget(QtWidgets.QWidget):
         return slice(slot * self._n_ch, (slot + 1) * self._n_ch)
 
     def _slot_alpha(self) -> np.ndarray:
-        """Per-slot opacity, brightest for the newest, zero for never-written.
+        """Opacity per slot and channel, ``(history, n_ch)``.
 
-        Keyed on age rather than position because nothing is reordered when a
-        waveform arrives -- see :attr:`TraceGridBuffer.ages`.
+        Faded: brightest for the newest, zero for never-written, keyed on age
+        rather than position because nothing is reordered when a waveform
+        arrives -- see :attr:`TraceGridBuffer.ages`. Unfaded: one opacity for
+        every slot, because the colours are not rewritten on arrival; a slot
+        never written is NaN and draws nothing anyway.
         """
         buf = self._buffer
-        ages = buf.ages
         if not self._config.age_fade:
-            alpha = np.full(buf.history, 0.9, dtype=np.float32)
-        else:
-            ramp = np.linspace(0.9, 0.15, buf.history, dtype=np.float32)
-            alpha = ramp[ages]
-        return np.where(ages < buf.n_retained, alpha, 0.0).astype(np.float32)
+            return np.full((buf.history, self._n_ch), 0.9, dtype=np.float32)
+        ages = buf.ages
+        alpha = np.linspace(0.9, 0.15, buf.history, dtype=np.float32)[ages]
+        return np.where(ages < buf.retained[None, :], alpha, 0.0).astype(np.float32)
 
     def _individual_positions(self) -> tuple[np.ndarray, int]:
         """Vertex positions for every slot, ``(history * n_ch, m, 3)``."""
@@ -561,7 +582,7 @@ class TraceGridWidget(QtWidgets.QWidget):
         """
         buf = self._buffer
         rgba = np.tile(np.asarray(self._config.individual_color, dtype=np.float32), (buf.history, self._n_ch, 1))
-        rgba[..., 3] = self._slot_alpha()[:, None]
+        rgba[..., 3] = self._slot_alpha()
         return rgba.reshape(-1, 4)
 
     @staticmethod
@@ -731,7 +752,7 @@ class TraceGridWidget(QtWidgets.QWidget):
             return
         labels = self._config.channel_labels
         label = labels[ch_idx] if labels and ch_idx < len(labels) else f"ch{ch_idx}"
-        text = f"{label}\n{self._buffer.n_retained} shown / {self._buffer.n_seen} total"
+        text = f"{label}\n{self._buffer.retained[ch_idx]} shown / {self._buffer.seen[ch_idx]} total"
         self._tooltip.setText(text)
         self._tooltip.adjustSize()
         x = int(getattr(event, "x", 0)) + 14

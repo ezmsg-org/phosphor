@@ -53,8 +53,8 @@ def test_the_newest_waveform_is_the_brightest():
     for v in (1.0, 2.0, 3.0):
         w._buffer.push(wave(v))
 
-    alpha = w._slot_alpha()
-    ages = w._buffer.ages
+    alpha = w._slot_alpha()[:, 0]
+    ages = w._buffer.ages[:, 0]
     assert alpha[ages == 0] > alpha[ages == 1] > alpha[ages == 2]
 
 
@@ -65,7 +65,7 @@ def test_brightness_follows_the_slot_that_holds_the_newest():
     for v in (1.0, 2.0, 3.0, 4.0):  # wraps: newest lands back in slot 0
         w._buffer.push(wave(v))
 
-    brightest = int(np.argmax(w._slot_alpha()))
+    brightest = int(np.argmax(w._slot_alpha()[:, 0]))
     assert w._buffer.traces[brightest][0, 0] == pytest.approx(4.0)
 
 
@@ -74,8 +74,8 @@ def test_slots_never_written_are_fully_transparent():
     w._buffer.push(wave(1.0))
 
     alpha = w._slot_alpha()
-    assert (alpha > 0).sum() == 1
-    np.testing.assert_allclose(alpha[w._buffer.ages >= w._buffer.n_retained], 0.0)
+    assert ((alpha > 0).sum(axis=0) == 1).all(), "one lit slot per channel"
+    np.testing.assert_allclose(alpha[w._buffer.ages >= w._buffer.retained], 0.0)
 
 
 def test_fading_can_be_switched_off():
@@ -86,7 +86,26 @@ def test_fading_can_be_switched_off():
         w._buffer.push(wave(v))
 
     alpha = w._slot_alpha()
-    assert len(set(alpha.tolist())) == 1, "all retained waveforms should look alike"
+    assert len(set(alpha.ravel().tolist())) == 1, "all retained waveforms should look alike"
+
+
+def test_brightness_is_per_channel_when_channels_fill_unevenly():
+    """Spikes arrive on one channel at a time, so each channel's newest is its
+    own: the one that fired last is not the same slot on every channel."""
+    w = make_widget(history=3)
+    w._buffer.push_channels([0, 0, 1], wave(0.0, n_ch=3)[:, :4])
+    alpha = w._slot_alpha()
+    assert (alpha[:, 0] > 0).sum() == 2 and (alpha[:, 1] > 0).sum() == 1
+    assert alpha[w._buffer.ages[:, 0] == 0, 0] > alpha[w._buffer.ages[:, 0] == 1, 0]
+
+
+def test_push_waveforms_ignores_a_misshapen_batch():
+    w = make_widget(n_samples=4)
+    w._dirty = False
+    w.push_waveforms([0, 1], np.zeros((2, 5)))
+    assert w._buffer.n_seen == 0 and not w._dirty
+    w.push_waveforms([0, 1], np.zeros((2, 4)))
+    assert w._buffer.seen.tolist() == [1, 1] and w._dirty
 
 
 def test_slot_rows_are_contiguous_so_one_arrival_writes_one_block():
