@@ -45,7 +45,7 @@ def test_ages_identify_the_newest_without_reordering():
     for v in (1.0, 2.0, 3.0):
         buf.push(wave(v))
 
-    ages = buf.ages
+    ages = buf.ages[:, 0]
     newest_slot = int(np.flatnonzero(ages == 0)[0])
     assert buf.traces[newest_slot][0, 0] == pytest.approx(3.0)
     oldest_slot = int(np.flatnonzero(ages == 2)[0])
@@ -59,7 +59,7 @@ def test_an_age_at_or_above_the_retained_count_marks_an_empty_slot():
     buf.push(wave(1.0))
     buf.push(wave(2.0))
 
-    filled = buf.ages < buf.n_retained
+    filled = buf.ages[:, 0] < buf.retained[0]
     assert filled.sum() == 2
     for slot in np.flatnonzero(~filled):
         assert np.all(np.isnan(buf.traces[slot])), "an unfilled slot must stay NaN"
@@ -269,3 +269,84 @@ def test_the_accumulator_holds_up_over_many_arrivals():
     mean, std = buf.statistics()
     np.testing.assert_allclose(mean[0, 0], values.mean(), rtol=1e-4)
     np.testing.assert_allclose(std[0, 0], values.std(), rtol=1e-3)
+
+
+# ---- per-channel pushes -----------------------------------------------------
+
+
+def snippets(values):
+    """One waveform per value, each sample equal to it."""
+    return np.repeat(np.asarray(values, dtype=np.float32)[:, None], 4, axis=1)
+
+
+def test_push_channels_fills_only_the_channels_named():
+    buf = make_buffer(n_channels=3, history=3)
+    buf.push_channels([2, 0, 2], snippets([1.0, 2.0, 3.0]))
+    assert buf.retained.tolist() == [1, 0, 2]
+    assert buf.seen.tolist() == [1, 0, 2]
+    recent = buf.recent()
+    np.testing.assert_allclose(recent[:, 2, 0], [3.0, 1.0])  # newest first, in arrival order
+    np.testing.assert_allclose(recent[0, 0, 0], 2.0)
+    assert np.isnan(recent[1, 0, 0]) and np.all(np.isnan(recent[:, 1]))
+
+
+def test_a_busy_channel_does_not_push_out_a_quiet_one():
+    buf = make_buffer(n_channels=2, history=3)
+    buf.push_channels([1], snippets([7.0]))
+    buf.push_channels([0] * 10, snippets(np.arange(10.0)))
+    np.testing.assert_allclose(buf.recent()[:, 0, 0], [9.0, 8.0, 7.0])
+    np.testing.assert_allclose(buf.recent(1)[0, 1, 0], 7.0)
+    assert buf.seen.tolist() == [10, 1]
+
+
+def test_one_batch_longer_than_the_history_keeps_its_newest():
+    buf = make_buffer(n_channels=1, history=3)
+    buf.push_channels([0], snippets([1.0]))
+    buf.push_channels([0] * 5, snippets([2.0, 3.0, 4.0, 5.0, 6.0]))
+    np.testing.assert_allclose(buf.recent()[:, 0, 0], [6.0, 5.0, 4.0])
+    # The ring keeps going from where the batch left it.
+    buf.push_channels([0], snippets([7.0]))
+    np.testing.assert_allclose(buf.recent()[:, 0, 0], [7.0, 6.0, 5.0])
+
+
+def test_per_channel_pushes_match_one_at_a_time():
+    """A batch is the same as its waveforms pushed singly, in order."""
+    rng = np.random.default_rng(0)
+    ch = rng.integers(0, 4, 50)
+    vals = np.arange(50.0)
+    batched, single = make_buffer(n_channels=4, history=5), make_buffer(n_channels=4, history=5)
+    batched.push_channels(ch, snippets(vals))
+    for c, v in zip(ch, vals):
+        single.push_channels([c], snippets([v]))
+    np.testing.assert_array_equal(batched.traces, single.traces)
+    np.testing.assert_allclose(batched.statistics()[0], single.statistics()[0])
+
+
+def test_resizing_keeps_each_channels_own_newest():
+    buf = make_buffer(n_channels=2, history=4)
+    buf.push_channels([0, 0, 0, 1], snippets([1.0, 2.0, 3.0, 9.0]))
+    buf.set_history(2)
+    np.testing.assert_allclose(buf.recent()[:, 0, 0], [3.0, 2.0])
+    np.testing.assert_allclose(buf.recent(1)[0, 1, 0], 9.0)
+    assert buf.retained.tolist() == [2, 1]
+    buf.push_channels([1], snippets([10.0]))
+    np.testing.assert_allclose(buf.recent()[:, 1, 0], [10.0, 9.0])
+
+
+def test_push_channels_refuses_bad_input():
+    buf = make_buffer(n_channels=2)
+    with pytest.raises(ValueError):
+        buf.push_channels([0, 1], snippets([1.0]))
+    with pytest.raises(ValueError):
+        buf.push_channels([2], snippets([1.0]))
+    buf.push_channels([], np.zeros((0, 4)))  # an empty batch is fine
+    assert buf.n_seen == 0
+
+
+def test_clearing_resets_every_channel():
+    buf = make_buffer(n_channels=2)
+    buf.push_channels([1, 1], snippets([1.0, 2.0]))
+    buf.clear()
+    assert buf.retained.tolist() == [0, 0] and buf.seen.tolist() == [0, 0]
+    buf.push_channels([1], snippets([3.0]))
+    np.testing.assert_allclose(buf.recent()[:, 1, 0], [3.0])
