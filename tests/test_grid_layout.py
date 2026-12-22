@@ -192,3 +192,13 @@ def test_outline_segments_become_one_broken_polyline_flipped_like_the_cells():
     assert np.isnan(upright[[2, 5]]).all()
     flipped = outline_vertices(segments, invert_y=True)
     np.testing.assert_allclose(flipped[[3, 4], 1], [-1.0, -3.0])
+
+
+def test_single_channel_preserves_explicit_position_and_size():
+    positions = np.array([[10.0, 20.0]])
+    sizes = np.array([[2.0, 4.0]])
+
+    rects, centers = resolve_cell_geometry(positions, sizes, 1, invert_y=True)
+
+    np.testing.assert_array_equal(rects, [[10.0, -24.0, 2.0, 4.0]])
+    np.testing.assert_array_equal(centers, [[11.0, -22.0]])
