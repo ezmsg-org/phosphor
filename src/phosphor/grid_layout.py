@@ -143,7 +143,7 @@ def resolve_cell_geometry(
     xs = positions[:, 0].astype(np.float64)
     ys = positions[:, 1].astype(np.float64)
 
-    if n_ch and np.allclose(xs, xs[0]) and np.allclose(ys, ys[0]):
+    if n_ch > 1 and np.allclose(xs, xs[0]) and np.allclose(ys, ys[0]):
         # Degenerate (all channels at one point) — lay out a unit-spaced
         # square so the cells don't stack on top of each other.
         logger.info("All channel positions identical; using sequential unit layout for %d channels.", n_ch)
