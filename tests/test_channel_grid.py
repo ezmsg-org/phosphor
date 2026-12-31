@@ -173,3 +173,26 @@ def test_outlines_are_drawn_in_position_space():
     ((data, kw),) = drawn
     np.testing.assert_allclose(data[:2, :2], [[0.0, -0.0], [4.0, -0.0]])
     assert kw == {"colors": (0.5, 0.5, 0.5, 1.0), "thickness": 2.0}
+
+
+# ---- rendering ---------------------------------------------------------------
+
+
+def test_cell_colours_reach_the_screen_as_given(qapp):
+    """Colours are sRGB; the mesh buffer is linear, so uploading them unconverted
+    renders them washed out."""
+    try:
+        w = ChannelGridWidget(ChannelGridConfig(positions=np.zeros((1, 2)), sizes=np.ones(1)))
+    except Exception as exc:  # noqa: BLE001 - no GPU adapter means skip
+        pytest.skip(f"cannot create a GPU canvas: {exc}")
+    try:
+        w.resize(200, 200)
+        w.show()
+        w.set_colors(np.array([[0.843, 0.188, 0.153, 1.0]]))
+        w._animation_callback()
+        w._figure.canvas.force_draw()
+        img = np.asarray(w._subplot.renderer.snapshot())
+        centre = img[img.shape[0] // 2, img.shape[1] // 2]
+        np.testing.assert_allclose(centre[:3], [215, 48, 39], atol=2)
+    finally:
+        w.close_figure()

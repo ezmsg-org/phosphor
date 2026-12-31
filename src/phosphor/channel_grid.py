@@ -30,7 +30,13 @@ import fastplotlib as fpl
 import numpy as np
 from PySide6 import QtCore, QtWidgets
 
-from .grid_layout import Outline, build_quad_mesh_arrays, outline_vertices, resolve_cell_geometry
+from .grid_layout import (
+    Outline,
+    build_quad_mesh_arrays,
+    outline_vertices,
+    resolve_cell_geometry,
+    srgb_to_linear,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +122,7 @@ class ChannelGridWidget(QtWidgets.QWidget):
         qt_layout.addWidget(self._fpl_widget)
 
         positions, indices = self._build_mesh_arrays()
-        init_colors = np.tile(self._nan_rgba, (positions.shape[0], 1))
+        init_colors = srgb_to_linear(np.tile(self._nan_rgba, (positions.shape[0], 1)))
         self._mesh = self._subplot.add_mesh(positions, indices, mode="basic", colors=init_colors)
         self._add_outlines(config.outlines, config.invert_y)
 
@@ -301,7 +307,7 @@ class ChannelGridWidget(QtWidgets.QWidget):
 
         rgba = self._channel_rgba()  # (n_ch, 4) float
         # One color per quad → repeat across the quad's 4 vertices.
-        self._mesh.colors[:] = np.repeat(rgba, 4, axis=0)
+        self._mesh.colors[:] = srgb_to_linear(np.repeat(rgba, 4, axis=0))
 
         if self._show_values:
             fmt = self._config.value_format

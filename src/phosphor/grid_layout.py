@@ -212,3 +212,15 @@ def outline_vertices(segments: np.ndarray, invert_y: bool, z: float = 0.5) -> np
         out[:, :2, 1] *= -1.0
     out[:, :2, 2] = z
     return out.reshape(-1, 3)
+
+
+def srgb_to_linear(rgba: np.ndarray) -> np.ndarray:
+    """sRGB ``(n, 4)`` colours as a mesh's per-vertex buffer wants them.
+
+    pygfx converts Color objects, line and point colours and colormaps itself,
+    but reads mesh vertex colours as already linear.
+    """
+    out = np.array(rgba, dtype=np.float32)
+    rgb = out[:, :3]
+    out[:, :3] = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+    return out

@@ -26,7 +26,13 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .decimate import minmax_decimate, minmax_decimate_x, plan_minmax_decimation
-from .grid_layout import Outline, build_quad_mesh_arrays, outline_vertices, resolve_cell_geometry
+from .grid_layout import (
+    Outline,
+    build_quad_mesh_arrays,
+    outline_vertices,
+    resolve_cell_geometry,
+    srgb_to_linear,
+)
 from .trace_grid_buffer import TraceGridBuffer
 
 logger = logging.getLogger(__name__)
@@ -207,7 +213,7 @@ class TraceGridWidget(QtWidgets.QWidget):
         # camera (the waveform lines may be all-NaN at first, giving auto_scale
         # nothing to fit). Reuses the channel-grid quad tessellation.
         bg_positions, bg_indices = build_quad_mesh_arrays(self._rects)
-        bg_colors = np.tile(np.asarray(config.cell_color, dtype=np.float32), (bg_positions.shape[0], 1))
+        bg_colors = srgb_to_linear(np.tile(config.cell_color, (bg_positions.shape[0], 1)))
         self._bg_mesh = self._subplot.add_mesh(bg_positions, bg_indices, mode="basic", colors=bg_colors)
         self._add_outlines(config.outlines, config.invert_y)
 
