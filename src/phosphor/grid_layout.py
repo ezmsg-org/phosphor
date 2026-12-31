@@ -136,14 +136,15 @@ def resolve_cell_geometry(
     layout is flipped about the x-axis so low-``y`` electrodes render at the top
     while each cell stays axis-aligned with its corner anchoring intact.
 
-    Falls back to a unit-spaced sequential layout when every channel shares one
-    position, which is what an unmapped source looks like: no geometry loaded,
-    so every channel defaulted to the same point.
+    Falls back to a unit-spaced sequential layout when multiple channels all
+    share one position, which is what an unmapped source looks like: no geometry
+    loaded, so every channel defaulted to the same point. A lone channel keeps
+    the position and size it was given.
     """
     xs = positions[:, 0].astype(np.float64)
     ys = positions[:, 1].astype(np.float64)
 
-    if n_ch and np.allclose(xs, xs[0]) and np.allclose(ys, ys[0]):
+    if n_ch > 1 and np.allclose(xs, xs[0]) and np.allclose(ys, ys[0]):
         # Degenerate (all channels at one point) — lay out a unit-spaced
         # square so the cells don't stack on top of each other.
         logger.info("All channel positions identical; using sequential unit layout for %d channels.", n_ch)
