@@ -133,7 +133,7 @@ class ChannelGridWidget(QtWidgets.QWidget):
         self._tooltip = QtWidgets.QLabel(self._fpl_widget)
         self._tooltip.setStyleSheet(
             "background: rgba(25,25,30,220); color: #e8e8e8;"
-            " padding: 12px 24px; font-size: 36pt;"
+            " padding: 8px 14px; font-size: 16pt;"
             " font-family: 'Menlo','Consolas','DejaVu Sans Mono',monospace;"
             " border: 1px solid rgba(120,120,120,160);"
         )
