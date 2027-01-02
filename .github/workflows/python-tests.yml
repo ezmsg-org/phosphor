@@ -9,6 +9,11 @@ on:
       - dev
   workflow_dispatch:
 
+# A new push to a PR cancels that PR's older run. Other events are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   build:
     strategy:
@@ -17,7 +22,10 @@ jobs:
         os:
           - "ubuntu-latest"
           - "windows-latest"
-          - "macos-latest"
+        # The whole organization shares 5 macOS runners, so test only one Python there.
+        include:
+          - os: "macos-latest"
+            python-version: "3.13"
     runs-on: ${{matrix.os}}
 
     steps:
